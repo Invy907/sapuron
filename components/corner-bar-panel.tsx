@@ -13,7 +13,6 @@ import {
   CORNER_BAR_LAYERS,
   cornerBarSupportsLayer,
   cornerBarLayerMark,
-  CORNER_BAR_NAME_OPTIONS,
   cornerBarNameKind,
   cornerBarSupportsName,
   setCornerBarNameKind,
@@ -932,17 +931,14 @@ function CornerBarNameSelect({
   return (
     <label className="block text-[10px] text-muted">
       名称（結果ページ・印刷に出す名前）
-      <select
+      <input
         value={value ?? ''}
-        onChange={(e) => onChange((e.target.value || null) as CornerBarNameKind | null)}
+        onChange={(e) => onChange(e.target.value || null)}
+        placeholder="特殊コーナー筋（例：Z筋・大コーナー・主筋補強）"
+        maxLength={80}
+        aria-label="付加筋の名称"
         className="mt-0.5 w-full rounded border border-border bg-white px-1.5 py-1 text-xs outline-none focus:border-primary"
-      >
-        {CORNER_BAR_NAME_OPTIONS.map((o) => (
-          <option key={o.id ?? ''} value={o.id ?? ''}>
-            {o.label}
-          </option>
-        ))}
-      </select>
+      />
     </label>
   )
 }

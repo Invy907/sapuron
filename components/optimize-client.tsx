@@ -19,6 +19,8 @@ import { OptimizationResultView } from '@/components/optimization-result-view'
 import {
   ManufactureListView,
   buildManufactureUnitTotals,
+  manufactureLengths,
+  type ManufactureLengthOverrides,
   clampMemoFontPx,
   clampOptionalFontPx,
   DATE_FONT_PX_MAX,
@@ -179,7 +181,47 @@ export function OptimizeClient({
 
   const [pieceLengthAdjustmentMm] = useState(initialPieceLengthAdjustmentMm)
   const [result, setResult] = useState<OptimizationOutput | null>(null)
-  const [barSummaryTable, setBarSummaryTable] = useState<BarSummaryRow[] | null>(null)
+  const lengthStorageKey = `optimize-manufacture-lengths:${projectId}`
+  const [lengthState, setLengthState] = useState<{ key: string; values: ManufactureLengthOverrides }>({ key: '', values: {} })
+  const lengthOverrides = useMemo(() => lengthState.key === lengthStorageKey ? lengthState.values : {}, [lengthState, lengthStorageKey])
+  useEffect(() => {
+    let values: ManufactureLengthOverrides = {}
+    try {
+      const parsed: unknown = JSON.parse(window.localStorage.getItem(lengthStorageKey) ?? '{}')
+      if (parsed && typeof parsed === 'object') {
+        for (const [key, raw] of Object.entries(parsed)) {
+          if (!raw || typeof raw !== 'object') continue
+          const row: { nominalMm?: number; actualMm?: number } = {}
+          for (const field of ['nominalMm', 'actualMm'] as const) {
+            const n = (raw as Record<string, unknown>)[field]
+            if (typeof n === 'number' && Number.isSafeInteger(n) && n > 0) row[field] = n
+          }
+          if (Object.keys(row).length) values[key] = row
+        }
+      }
+    } catch { values = {} }
+    setLengthState({ key: lengthStorageKey, values })
+  }, [lengthStorageKey])
+  useEffect(() => {
+    if (lengthState.key !== lengthStorageKey) return
+    try { window.localStorage.setItem(lengthStorageKey, JSON.stringify(lengthState.values)) } catch { /* Keep editing usable. */ }
+  }, [lengthState, lengthStorageKey])
+  const handleLengthOverrideChange = useCallback((key: string, field: 'nominalMm' | 'actualMm', value: number | null) => {
+    setLengthState((prev) => {
+      const values = { ...(prev.key === lengthStorageKey ? prev.values : {}) }
+      const row = { ...values[key] }
+      if (value == null) delete row[field]
+      else if (Number.isSafeInteger(value) && value > 0) row[field] = value
+      if (Object.keys(row).length) values[key] = row
+      else delete values[key]
+      return { key: lengthStorageKey, values }
+    })
+  }, [lengthStorageKey])
+  const manufacturePieces = useMemo(() => segments.filter(s => s.bar_type !== 'SPACING').flatMap(seg => {
+    const { actualMm } = manufactureLengths(seg, units, pieceLengthAdjustmentMm, lengthOverrides)
+    return getSegmentBars(seg, units).flatMap(bar => Array.from({ length: bar.quantity }, () => ({ segmentId: seg.id, lengthMm: actualMm, barType: bar.barType })))
+  }), [segments, units, pieceLengthAdjustmentMm, lengthOverrides])
+  const barSummaryTable = useMemo(() => result ? buildBarSummaryTable(manufacturePieces) : null, [result, manufacturePieces])
   // 取引先ルール確認前: 例（18.2->18, 13.65->14）と同じ挙動になるよう round 固定
   const [unitCountRoundingMode] = useState<UnitCountRoundingMode>('round')
   const [customerCompany, setCustomerCompany] = useState('')
@@ -187,6 +229,8 @@ export function OptimizeClient({
   const [customerName, setCustomerName] = useState('')
   /** 積み込み日（自由入力。旧データは ISO YYYY-MM-DD） */
   const [customerDate, setCustomerDate] = useState('')
+  const [productionText, setProductionText] = useState('')
+  const [productionPosition, setProductionPosition] = useState<'inline' | 'below' | 'after-arrival'>('inline')
   /** 積み込みがあるときだけ「つみ込み」の文字を印刷する */
   const [showTsumikomi, setShowTsumikomi] = useState(false)
   /** お客様名・納品日の文字サイズ(px)。null は自動 */
@@ -864,12 +908,12 @@ export function OptimizeClient({
   const unitCalculationRows = useMemo(
     () =>
       buildUnitCalculationRows(
-        segments,
+        segments.map(seg => ({ ...seg, length_mm: manufactureLengths(seg, units, pieceLengthAdjustmentMm, lengthOverrides).nominalMm })),
         units,
         unitCountRoundingMode,
         pieceLengthAdjustmentMm,
       ),
-    [pieceLengthAdjustmentMm, segments, unitCountRoundingMode, units],
+    [pieceLengthAdjustmentMm, segments, unitCountRoundingMode, units, lengthOverrides],
   )
 
   /** 製作図リストの「計」行と材料取りで同じ数量・タテ筋合計を使う */
@@ -880,8 +924,9 @@ export function OptimizeClient({
         units,
         pieceLengthAdjustmentMm,
         tateCountOverrides,
+        lengthOverrides,
       ),
-    [pieceLengthAdjustmentMm, segments, tateCountOverrides, units],
+    [pieceLengthAdjustmentMm, segments, tateCountOverrides, units, lengthOverrides],
   )
 
   const handleShapeLengthSave = useCallback(
@@ -933,6 +978,8 @@ export function OptimizeClient({
         address?: string
         name?: string
         date?: string
+        productionText?: string
+        productionPosition?: string
         showTsumikomi?: boolean
         nameFontPx?: number | null
         dateFontPx?: number | null
@@ -944,6 +991,8 @@ export function OptimizeClient({
       setCustomerAddress(parsed.address ?? '')
       setCustomerName(parsed.name ?? '')
       setCustomerDate(parsed.date ?? '')
+      setProductionText(typeof parsed.productionText === 'string' ? parsed.productionText : '')
+      setProductionPosition(parsed.productionPosition === 'below' || parsed.productionPosition === 'after-arrival' ? parsed.productionPosition : 'inline')
       // 積み込みが必要な図面は一部だけなので、明示的にチェックしていない現場は出さない
       setShowTsumikomi(parsed.showTsumikomi === true)
       setNameFontPx(clampOptionalFontPx(parsed.nameFontPx, NAME_FONT_PX_MIN, NAME_FONT_PX_MAX))
@@ -970,6 +1019,8 @@ export function OptimizeClient({
           address: customerAddress,
           name: customerName,
           date: customerDate,
+          productionText,
+          productionPosition,
           showTsumikomi,
           nameFontPx,
           dateFontPx,
@@ -986,6 +1037,8 @@ export function OptimizeClient({
     customerArrival,
     customerCompany,
     customerDate,
+    productionText,
+    productionPosition,
     showTsumikomi,
     nameFontPx,
     dateFontPx,
@@ -1015,29 +1068,18 @@ export function OptimizeClient({
   // eslint-disable-next-line react-hooks/exhaustive-deps -- run once on mount when autoRun
   }, [autoRun])
 
+  // 長さ・ユニットが変わったら、表示中の切断結果も同じ材料で更新する。
+  useEffect(() => {
+    if (result) handleCalculate()
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- result 更新で計算を繰り返さない。
+  }, [manufacturePieces])
+
   function handleCalculate() {
-    const rebarSegments = segments.filter((s) => s.bar_type !== 'SPACING')
-    const pieces: PieceInput[] = []
-    for (const seg of rebarSegments) {
-      const baseLen = getSegmentEffectiveLengthMm(seg, units)
-      const adjusted = baseLen + (pieceLengthAdjustmentMm || 0)
-      if (!Number.isFinite(adjusted) || adjusted <= 0) {
-        setCalculating(false)
-        alert(
-          `鉄筋長さ補正値の結果、0mm以下になりました。\n長さ: ${baseLen}mm / 補正: ${pieceLengthAdjustmentMm}mm`,
-        )
-        return
-      }
-      const bars = getSegmentBars(seg, units)
-      for (const b of bars) {
-        for (let i = 0; i < b.quantity; i++) {
-          pieces.push({
-            segmentId: seg.id,
-            lengthMm: Math.round(adjusted),
-            barType: b.barType,
-          })
-        }
-      }
+    const pieces = manufacturePieces
+    if (pieces.some(p => !Number.isSafeInteger(p.lengthMm) || p.lengthMm <= 0)) {
+      setCalculating(false)
+      alert('実寸長さは 1 mm 以上の整数にしてください。')
+      return
     }
 
     if (pieces.length === 0) {
@@ -1052,7 +1094,6 @@ export function OptimizeClient({
         algorithm: 'best-fit',
       })
       setResult(output)
-      setBarSummaryTable(buildBarSummaryTable(pieces))
       setCalculating(false)
     })
   }
@@ -1104,6 +1145,10 @@ export function OptimizeClient({
       onCustomerAddressChange={setCustomerAddress}
       customerDate={customerDate}
       onCustomerDateChange={setCustomerDate}
+      productionText={productionText}
+      productionPosition={productionPosition}
+      onProductionTextChange={setProductionText}
+      onProductionPositionChange={setProductionPosition}
       showTsumikomi={showTsumikomi}
       onShowTsumikomiChange={setShowTsumikomi}
       nameFontPx={nameFontPx}
@@ -1120,6 +1165,8 @@ export function OptimizeClient({
           : {}
       }
       onLegendPositionChange={handleManufactureLegendPositionChange}
+      lengthOverrides={lengthOverrides}
+      onLengthOverrideChange={handleLengthOverrideChange}
       tateCountOverrides={tateCountOverrides}
       onTateCountOverrideChange={handleTateCountOverrideChange}
       tableOverlay={tableOverlay}

@@ -76,36 +76,29 @@ export function cornerBarCategoryLabel(category: string): string {
 }
 
 /**
- * 特殊コーナー筋の名前。客先によって「主筋補強」と呼ぶので、配置ごとに選べるようにする。
- * 主筋補強のときだけ bars に nameKind を書き、無い（既定）ときは「特殊コーナー筋」
+ * 特殊コーナー筋の自由入力名。既存の bars JSON に保存し、未設定なら既定名を表示する。
  */
-export type CornerBarNameKind = 'MAIN_REINFORCE'
+export type CornerBarNameKind = string
 
 export const CORNER_BAR_NAME_OPTIONS: Array<{ id: CornerBarNameKind | null; label: string }> = [
   { id: null, label: '特殊コーナー筋' },
   { id: 'MAIN_REINFORCE', label: '主筋補強' },
 ]
 
-/**
- * 名前を選べる筋種類か。名前の選択は外した（結果ページの名称の手入力と補足で書く）ので、どれも選べない。
- * すでに主筋補強を選んで保存した配置も、名前は特殊コーナー筋として出し、同じ寸法なら同じ行にまとめる。
- * 戻すときは `category === 'SPECIAL_CORNER'` にする
- */
+/** 特殊コーナー筋の凡例名は配置ごとに自由入力できる。 */
 export function cornerBarSupportsName(category: string): boolean {
-  void category
-  return false
+  return category === 'SPECIAL_CORNER'
 }
 
 export function normalizeCornerBarNameKind(value: unknown): CornerBarNameKind | null {
-  return value === 'MAIN_REINFORCE' ? value : null
+  if (typeof value !== 'string') return null
+  const name = value.trim().slice(0, 80)
+  // 以前廃止した選択肢は旧表示のままにし、新しい自由入力と区別する。
+  return !name || name === 'MAIN_REINFORCE' || name === '特殊コーナー筋' ? null : name
 }
 
-/** 結果ページ・印刷・一覧に出す名前。特殊コーナー筋で主筋補強を選んだときは「主筋補強」 */
 export function cornerBarDisplayLabel(category: string, nameKind?: unknown): string {
-  if (cornerBarSupportsName(category) && normalizeCornerBarNameKind(nameKind) === 'MAIN_REINFORCE') {
-    return '主筋補強'
-  }
-  return cornerBarCategoryLabel(category)
+  return (cornerBarSupportsName(category) ? normalizeCornerBarNameKind(nameKind) : null) ?? cornerBarCategoryLabel(category)
 }
 
 /** 配置の名前（先頭の鉄筋を代表にする） */
@@ -1319,6 +1312,7 @@ export function changeCornerBarBarDiameter(
     ...withHeight(shape, bar.heightMm),
     ...(cornerBarSupportsLayer(category, shape.id) ? withLayer(bar.layer) : {}),
     ...withCalloutOffset(bar.calloutOffset),
+    ...(cornerBarSupportsName(category) ? withNameKind(bar.nameKind) : {}),
   }
 }
 
