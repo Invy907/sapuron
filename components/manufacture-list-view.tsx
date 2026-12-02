@@ -181,7 +181,7 @@ function dateBlockWidthPx(
   reserveScreenForm: boolean,
 ): number {
   const lines = [
-    date.trim(),
+    ...date.split('\n').map((line) => line.trim()),
     showTsumikomi ? 'つみ込み' : '',
     ...arrival.split('\n').map((line) => line.trim()),
   ].filter(Boolean)
@@ -432,10 +432,29 @@ function resolveUnitForSegment(
   )
 }
 
+export type ManufactureLengthOverrides = Record<string, { nominalMm?: number; actualMm?: number }>
+
+export function manufactureRowKey(seg: DrawingSegment, units: Unit[]): string {
+  const color = getSegmentColor(seg, units)
+  const unit = resolveUnitForSegment(seg, units, color)
+  const groupKey = unit?.id ? `unit:${unit.id}` : `color:${color}:${seg.unit_name ?? seg.label ?? ''}`
+  return `${groupKey}:${getSegmentEffectiveLengthMm(seg, units)}`
+}
+
+export function manufactureLengths(seg: DrawingSegment, units: Unit[], adjustmentMm: number, overrides: ManufactureLengthOverrides) {
+  const override = overrides[manufactureRowKey(seg, units)]
+  const original = getSegmentEffectiveLengthMm(seg, units)
+  const valid = (v: number | undefined) => v != null && Number.isSafeInteger(v) && v > 0
+  const nominalMm = valid(override?.nominalMm) ? override!.nominalMm! : original
+  const actualMm = valid(override?.actualMm) ? override!.actualMm! : nominalMm + adjustmentMm
+  return { nominalMm, actualMm }
+}
+
 export function buildManufactureGroups(
   segments: DrawingSegment[],
   units: Unit[],
   adjustmentMm: number,
+  lengthOverrides: ManufactureLengthOverrides = {},
 ): ManufactureGroup[] {
   const rebarSegments = segments.filter((s) => s.bar_type !== 'SPACING')
 
@@ -448,7 +467,8 @@ export function buildManufactureGroups(
   for (const seg of rebarSegments) {
     const color = getSegmentColor(seg, units)
     const unit = resolveUnitForSegment(seg, units, color)
-    const nominalMm = getSegmentEffectiveLengthMm(seg, units)
+    const originalMm = getSegmentEffectiveLengthMm(seg, units)
+    const { nominalMm, actualMm } = manufactureLengths(seg, units, adjustmentMm, lengthOverrides)
     const groupKey = unit?.id
       ? `unit:${unit.id}`
       : `color:${color}:${seg.unit_name ?? seg.label ?? ''}`
@@ -476,16 +496,15 @@ export function buildManufactureGroups(
       groups.set(groupKey, acc)
     }
 
-    const existing = acc.byLength.get(nominalMm)
+    const existing = acc.byLength.get(originalMm)
     if (existing) {
       existing.qty += 1
     } else {
       const pitch = acc.group.pitchMm
-      const actualMm = nominalMm + (adjustmentMm || 0)
       const autoTateCount =
         pitch != null && pitch > 0 ? getPitchBaseCount(nominalMm, pitch) : null
-      acc.byLength.set(nominalMm, {
-        key: `${groupKey}:${nominalMm}`,
+      acc.byLength.set(originalMm, {
+        key: `${groupKey}:${originalMm}`,
         nominalMm,
         actualMm,
         qty: 1,
@@ -540,10 +559,11 @@ export function buildManufactureUnitTotals(
   units: Unit[],
   adjustmentMm: number,
   tateCountOverrides: Readonly<Record<string, number>> = {},
+  lengthOverrides: ManufactureLengthOverrides = {},
 ): Map<string, { qtyTotal: number; tateTotal: number }> {
   const totals = new Map<string, { qtyTotal: number; tateTotal: number }>()
   const groups = applyManufactureTateCountOverrides(
-    buildManufactureGroups(segments, units, adjustmentMm),
+    buildManufactureGroups(segments, units, adjustmentMm, lengthOverrides),
     tateCountOverrides,
   )
   for (const group of groups) {
@@ -554,6 +574,21 @@ export function buildManufactureUnitTotals(
     })
   }
   return totals
+}
+
+function ManufactureLengthInput({ value, min, label, onCommit }: {
+  value: number; min: number; label: string; onCommit: (value: number) => void
+}) {
+  const [draft, setDraft] = useState<string | null>(null)
+  const commit = () => {
+    const n = Number(draft)
+    if (draft != null && draft.trim() && Number.isSafeInteger(n) && n >= min) onCommit(n)
+    setDraft(null)
+  }
+  return <input type="number" min={min} step={1} aria-label={label} value={draft ?? String(value)}
+    onChange={(e) => setDraft(e.target.value)} onBlur={commit}
+    onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); if (e.key === 'Escape') { e.preventDefault(); setDraft(null) } }}
+    className="w-[5ch] border-0 bg-transparent p-0 text-right font-semibold outline-none focus:underline print:hidden" />
 }
 
 export function ManufactureListView({
@@ -582,6 +617,12 @@ export function ManufactureListView({
   onLegendPositionChange,
   tateCountOverrides = {},
   onTateCountOverrideChange,
+  lengthOverrides = {},
+  onLengthOverrideChange,
+  productionText = '',
+  productionPosition = 'inline',
+  onProductionTextChange,
+  onProductionPositionChange,
   tableOverlay,
   hidePrintMemo = false,
   groupRange,
@@ -590,6 +631,12 @@ export function ManufactureListView({
   segments: DrawingSegment[]
   units: Unit[]
   adjustmentMm: number
+  lengthOverrides?: ManufactureLengthOverrides
+  onLengthOverrideChange?: (key: string, field: 'nominalMm' | 'actualMm', value: number | null) => void
+  productionText?: string
+  productionPosition?: 'inline' | 'below' | 'after-arrival'
+  onProductionTextChange?: (value: string) => void
+  onProductionPositionChange?: (value: 'inline' | 'below' | 'after-arrival') => void
   /** 行 key → 手入力タテ筋本数 */
   tateCountOverrides?: Record<string, number>
   onTateCountOverrideChange?: (rowKey: string, value: number | null) => void
@@ -635,10 +682,10 @@ export function ManufactureListView({
   const groups = useMemo(
     () =>
       applyManufactureTateCountOverrides(
-        buildManufactureGroups(segments, units, adjustmentMm),
+        buildManufactureGroups(segments, units, adjustmentMm, lengthOverrides),
         tateCountOverrides,
       ),
-    [segments, units, adjustmentMm, tateCountOverrides],
+    [segments, units, adjustmentMm, tateCountOverrides, lengthOverrides],
   )
   const shownGroups = groupRange ? groups.slice(groupRange.start, groupRange.end) : groups
 
@@ -658,8 +705,8 @@ export function ManufactureListView({
     customerCompany,
     customerName,
     customerAddress,
-    customerDate,
-    customerArrival,
+    productionPosition === 'inline' && productionText ? `${customerDate} ${productionText}` : customerDate,
+    `${customerArrival}\n${productionText}`,
     showTsumikomi,
     effectiveDateFontPx,
   ] as const
@@ -759,15 +806,23 @@ export function ManufactureListView({
                   >
                     {r ? (
                       <>
-                        <span
-                          className="font-semibold"
-                          style={{ color: g.colorHex }}
-                        >
-                          {r.nominalMm.toLocaleString('ja-JP')}
-                        </span>
-                        <span className="text-muted">
-                          ({r.actualMm.toLocaleString('ja-JP')})
-                        </span>
+                        {(['nominalMm', 'actualMm'] as const).map((field) => (
+                          <span key={field} style={{ color: field === 'nominalMm' ? g.colorHex : undefined }}>
+                            {field === 'actualMm' ? '(' : ''}
+                            {onLengthOverrideChange ? <ManufactureLengthInput
+                              min={field === 'nominalMm' && lengthOverrides[r.key]?.actualMm == null ? Math.max(1, 1 - adjustmentMm) : 1}
+                              label={field === 'nominalMm' ? '呼称長さ (mm)' : '実寸長さ (mm)'}
+                              value={r[field]}
+                              onCommit={(n) => onLengthOverrideChange(r.key, field, n)}
+                            /> : null}
+                            <span className={onLengthOverrideChange ? 'hidden print:inline' : ''}>{r[field].toLocaleString('ja-JP')}</span>
+                            {field === 'actualMm' ? ')' : ''}
+                          </span>
+                        ))}
+                        {onLengthOverrideChange && lengthOverrides[r.key] ? <button type="button" className="ml-1 text-[9px] text-muted print:hidden" title="長さを自動値に戻す" onClick={() => {
+                          onLengthOverrideChange(r.key, 'nominalMm', null)
+                          onLengthOverrideChange(r.key, 'actualMm', null)
+                        }}>戻す</button> : null}
                       </>
                     ) : isTotalRow ? (
                       // 数量列の合計値と近づきすぎないよう右に少し余白を取る
@@ -896,12 +951,13 @@ export function ManufactureListView({
           style={{ width: SCREEN_DATE_FORM_PX }}
         >
           <div className="inline-flex items-center gap-1">
-            <span className="whitespace-nowrap text-muted">積み込み日:</span>
+            <span className="whitespace-nowrap text-muted">日付（積み込み・製作）:</span>
             <InputModeToggle mode={loadingDateMode} onChange={setLoadingDateMode} label="積み込み日の入力方法" />
           </div>
           {loadingDateMode === 'text' ? (
-            <input
-              type="text"
+            <textarea
+              rows={Math.max(2, customerDate.split('\n').length)}
+              wrap="off"
               value={customerDate}
               onChange={(e) => onCustomerDateChange(e.target.value)}
               aria-label="積み込み日"
@@ -930,6 +986,14 @@ export function ManufactureListView({
             />
             「つみ込み」を印刷
           </label>
+          {onProductionTextChange ? <label className="w-full text-xs text-muted">製作などの表示
+            <input value={productionText} placeholder="製作" aria-label="製作などの表示" onChange={(e) => onProductionTextChange(e.target.value)} className="w-full rounded border border-slate-300 px-1.5 py-0.5 text-foreground" />
+          </label> : null}
+          {onProductionPositionChange ? <label className="w-full text-xs text-muted">表示位置
+            <select aria-label="製作の表示位置" value={productionPosition} onChange={(e) => onProductionPositionChange(e.target.value as typeof productionPosition)} className="w-full rounded border border-slate-300 text-foreground">
+              <option value="inline">日付の右</option><option value="below">日付の次の行</option><option value="after-arrival">到着日の下</option>
+            </select>
+          </label> : null}
           <div className="inline-flex items-center gap-1">
             <span className="whitespace-nowrap text-muted">到着日:</span>
             <InputModeToggle mode={arrivalDateMode} onChange={setArrivalDateMode} label="到着日の入力方法" />
@@ -988,12 +1052,14 @@ export function ManufactureListView({
                 「つみ込み」は日付の右に詰めず、次の行に置く（改行してよい、との指示） */}
             {customerDate.trim() ? (
               <div
-                className="whitespace-nowrap font-bold leading-none"
+                className="whitespace-pre font-bold leading-tight"
                 style={{ fontSize: effectiveDateFontPx }}
               >
-                {customerDate.trim()}
+                {customerDate}
+                {productionPosition === 'inline' && productionText ? ` ${productionText}` : ''}
               </div>
             ) : null}
+            {productionText && (productionPosition === 'below' || (productionPosition === 'inline' && !customerDate.trim())) ? <div className="whitespace-pre font-bold" style={{ fontSize: effectiveDateFontPx }}>{productionText}</div> : null}
             {showTsumikomi ? (
               <div className="mt-0.5 whitespace-nowrap leading-none" style={{ fontSize: effectiveDateFontPx }}>
                 つみ込み
@@ -1004,6 +1070,7 @@ export function ManufactureListView({
                 {customerArrival.trim()}
               </div>
             ) : null}
+            {productionText && productionPosition === 'after-arrival' ? <div className="whitespace-pre font-bold" style={{ fontSize: effectiveDateFontPx }}>{productionText}</div> : null}
           </div>
         </div>
       </div>
