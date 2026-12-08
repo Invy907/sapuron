@@ -585,10 +585,15 @@ function ManufactureLengthInput({ value, min, label, onCommit }: {
     if (draft != null && draft.trim() && Number.isSafeInteger(n) && n >= min) onCommit(n)
     setDraft(null)
   }
-  return <input type="number" min={min} step={1} aria-label={label} value={draft ?? String(value)}
+  const text = draft ?? String(value)
+  return <input type="number" min={min} step={1} aria-label={label} value={text}
+    // 幅は桁数にそろえる（固定幅だと短い数字の左に空きができて「(  880)」のように見える）
+    style={{ width: `${Math.max(text.length, 1)}ch` }}
     onChange={(e) => setDraft(e.target.value)} onBlur={commit}
     onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); if (e.key === 'Escape') { e.preventDefault(); setDraft(null) } }}
-    className="w-[5ch] border-0 bg-transparent p-0 text-right font-semibold outline-none focus:underline print:hidden" />
+    // 数字欄の上下ボタンが幅を取って桁が欠けて見える（4065 → 406…）ので、ボタンは出さない（キーボードの ↑↓ は使える）。
+    // 桁の幅をそろえて、幅（ch）と文字が合うようにする
+    className="border-0 bg-transparent p-0 text-right font-semibold tabular-nums outline-none [appearance:textfield] focus:underline print:hidden [&::-webkit-inner-spin-button]:m-0 [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:m-0 [&::-webkit-outer-spin-button]:appearance-none" />
 }
 
 export function ManufactureListView({
